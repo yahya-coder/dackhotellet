@@ -1,5 +1,5 @@
 // Gör att appen startar utan nät: nätet först, senast hämtade filen som reserv.
-const C = "dh-v1";
+const C = "dh-v2";
 self.addEventListener("install", (e) => { self.skipWaiting(); e.waitUntil(caches.open(C).then((c) => c.addAll(["./", "index.html", "styles.css", "app.js", "backend.js", "config.js"])).catch(() => {})); });
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {

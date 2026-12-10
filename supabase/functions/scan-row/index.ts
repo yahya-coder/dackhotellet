@@ -1,6 +1,7 @@
 // Supabase Edge Function: läser regnummer + lappfärg från bildrutor ur en video av en lagerrad.
 // Bildrutorna är i ordning längs raden. Svar: { items: [{ reg, color, confidence, note }] } i den ordning däcken står.
 // Secrets: supabase secrets set AI_GATEWAY_API_KEY=...
+import { createClient } from "jsr:@supabase/supabase-js@2";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -9,8 +10,12 @@ const cors = {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
+    // Bara inloggade, godkända medlemmar i en verkstad får använda AI:n (skyddar mot missbruk/kostnad)
+    const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } } });
+    const { data: member } = await sb.from("shop_members").select("user_id").limit(1).maybeSingle();
+    if (!member) return new Response(JSON.stringify({ error: "forbidden" }), { status: 403, headers: { ...cors, "Content-Type": "application/json" } });
     const { frames, palette } = await req.json();
-    if (!Array.isArray(frames) || !frames.length || frames.length > 12 || !frames.every((f) => typeof f === "string" && f.startsWith("data:image/"))) throw new Error("bad frames");
+    if (!Array.isArray(frames) || !frames.length || frames.length > 12 || !frames.every((f) => typeof f === "string" && f.startsWith("data:image/") && f.length < 1_500_000)) throw new Error("bad frames");
     const colors: string[] = Array.isArray(palette) ? palette.map(String).slice(0, 12) : [];
 
     const res = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
@@ -33,7 +38,7 @@ Deno.serve(async (req) => {
         ],
       }),
     });
-    if (!res.ok) throw new Error(`gateway ${res.status}`);
+    if (!res.ok) { console.error("gateway", res.status); throw new Error("gateway"); }
     const json = await res.json();
     const parsed = JSON.parse(json.choices[0].message.content);
     const items = (parsed.items ?? []).map((i: Record<string, unknown>) => ({
@@ -44,6 +49,7 @@ Deno.serve(async (req) => {
     }));
     return new Response(JSON.stringify({ items }), { headers: { ...cors, "Content-Type": "application/json" } });
   } catch (e) {
-    return new Response(JSON.stringify({ error: String(e) }), { status: 500, headers: { ...cors, "Content-Type": "application/json" } });
+    console.error(String(e));
+    return new Response(JSON.stringify({ error: "Kunde inte läsa bilderna" }), { status: 500, headers: { ...cors, "Content-Type": "application/json" } });
   }
 });

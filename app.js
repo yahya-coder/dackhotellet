@@ -495,9 +495,10 @@ async function viewScanRow(id) {
 
 /* ---------- Team och behörigheter ---------- */
 async function viewTeam() {
-  const members = await db.listMembers(); let code = "";
+  const [members, pending] = await Promise.all([db.listMembers(), me.role === "owner" ? db.listPending().catch(() => []) : []]); let code = "";
   const render = () => {
     $app.innerHTML = `${topbar()}<a href="#/setup" class="muted" style="text-decoration:none">← Lager</a><h1 style="margin-top:12px">Team</h1>
+    ${pending.length ? `<h2>Väntar på godkännande</h2><div class="rrows">${pending.map((p) => `<div class="rrow"><span class="mem"><b>${esc(p.email)}</b></span><button class="btn sm" data-ap="${p.user_id}" style="flex:0 0 auto">Godkänn</button></div>`).join("")}</div>` : ""}
     <h2>Medlemmar</h2><div class="rrows">${members.map((m) => `<div class="rrow member"><span class="mem"><b>${esc(m.email)}</b>${m.email === me.email ? ' <span class="muted">(du)</span>' : ""}</span>
       ${m.role === "owner" || m.email === me.email ? `<span class="tag">${ROLE[m.role]}</span>` : `<select data-role="${m.user_id}" aria-label="Roll"><option value="staff" ${m.role === "staff" ? "selected" : ""}>Personal</option><option value="admin" ${m.role === "admin" ? "selected" : ""}>Admin</option></select><button class="ib" data-rm="${m.user_id}" aria-label="Ta bort">×</button>`}</div>`).join("")}</div>
     <h2>Bjud in</h2><div class="card"><p class="muted">Skapa en kod och ge den till personen. Hen skapar ett konto, väljer <i>Gå med via kod</i> och hamnar i er verkstad. Koden gäller i 7 dagar och kan användas en gång.</p>
@@ -507,6 +508,7 @@ async function viewTeam() {
     bindLogout();
     document.querySelectorAll("[data-role]").forEach((el) => el.onchange = () => guard(async () => { await db.setRole(el.dataset.role, el.value); toast("Roll uppdaterad"); }));
     document.querySelectorAll(".member [data-rm]").forEach((b) => b.onclick = () => { if (confirm("Ta bort personen från verkstaden?")) guard(async () => { await db.removeMember(b.dataset.rm); viewTeam(); }); });
+    document.querySelectorAll("[data-ap]").forEach((b) => b.onclick = () => guard(async () => { await db.approveUser(b.dataset.ap); toast("Godkänt"); viewTeam(); }));
     document.getElementById("ic").onclick = () => guard(async () => { code = await db.createInvite(document.getElementById("ir").value); render(); });
   };
   render();
@@ -524,9 +526,33 @@ function viewOnboard() {
   document.getElementById("jn").onclick = () => { const c = document.getElementById("cd").value.trim(); if (!c) return toast("Ange koden", true); guard(async () => { await db.joinShop(c); await done(); }); };
 }
 
+/* ---------- Väntar på godkännande ---------- */
+function viewPending() {
+  $app.innerHTML = `<div class="brand big">${I.mark}Däckhotellet</div>
+  <div class="card"><h2 style="margin-top:0">Väntar på godkännande</h2><p class="muted">Ditt konto (${esc(user.email || "")}) måste godkännas av ägaren innan du kan använda appen. Du får tillgång så fort det är godkänt.</p>
+  <button class="btn" id="chk">Kontrollera igen</button></div><button class="btn sec sm" id="logout" style="margin-top:12px">Logga ut</button>`;
+  bindLogout();
+  document.getElementById("chk").onclick = () => guard(async () => { await boot(); if (approval !== "approved") toast("Fortfarande inte godkänt"); });
+}
+
+/* ---------- Godkänn via länk i mejl (ingen inloggning krävs) ---------- */
+async function viewApprove(t) {
+  $app.innerHTML = `<div class="brand big">${I.mark}Däckhotellet</div><div class="card" id="ap"><p class="muted">Läser…</p></div>`;
+  const box = document.getElementById("ap");
+  try {
+    const i = await db.tokenInfo(t, "info");
+    if (i.status === "approved") { box.innerHTML = `<h2 style="margin-top:0">Redan godkänt</h2><p class="muted">${esc(i.email)} har tillgång.</p>`; return; }
+    box.innerHTML = `<h2 style="margin-top:0">Godkänn konto?</h2><p>${esc(i.email)}</p><p class="muted">Personen får skapa eller gå med i en verkstad. Känner du inte igen kontot, stäng sidan.</p><button class="btn" id="ok">Godkänn</button>`;
+    document.getElementById("ok").onclick = () => guard(async () => { await db.tokenInfo(t, "approve"); box.innerHTML = `<h2 style="margin-top:0">Godkänt</h2><p class="muted">${esc(i.email)} kan nu logga in och använda appen.</p>`; });
+  } catch (e) { box.innerHTML = `<h2 style="margin-top:0">Ogiltig länk</h2><p class="muted">${esc(e.message)}</p>`; }
+}
+
 /* ---------- Router ---------- */
 function route() {
+  const ap = location.hash.match(/^#\/approve\/(\w+)/);
+  if (ap) return viewApprove(ap[1]);
   if (!user) return viewLogin();
+  if (approval !== "approved") return viewPending();
   if (!me) return viewOnboard();
   const h = location.hash.replace(/^#/, "") || "/";
   if (!isAdmin && ["/setup", "/backup", "/team"].includes(h)) { location.hash = "#/"; return; }
@@ -539,12 +565,16 @@ function route() {
   if (h === "/backup") return viewBackup();
   viewHotel();
 }
+let approval = "approved";
 async function boot() {
-  me = user ? await cached("me", () => db.getMe()).catch(() => null) : null;
+  approval = user ? await db.myApproval().catch(() => "approved") : "approved";
+  me = user && approval === "approved" ? await cached("me", () => db.getMe()).catch(() => null) : null;
   isAdmin = !!me && me.role !== "staff";
   route();
 }
 window.addEventListener("hashchange", route);
 window.addEventListener("online", async () => { const n = (await idb.all().catch(() => [])).length; if (n) toast(`Uppkoppling tillbaka. ${n} väntande i kön, öppna Skanna.`); });
-db.onAuth((u) => { user = u; if (!u) localStorage.removeItem("dh_c_me"); boot(); });
+// Vid utloggning: rensa allt som sparats om kunder/däck på enheten (delade telefoner/surfplattor)
+const wipeLocal = () => { for (const k of Object.keys(localStorage)) if (k.startsWith("dh_c_")) localStorage.removeItem(k); caches?.keys().then((ks) => ks.forEach((k) => caches.delete(k))).catch(() => {}); };
+db.onAuth((u) => { if (!u) wipeLocal(); user = u; boot(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

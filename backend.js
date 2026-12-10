@@ -6,7 +6,7 @@ const now = () => new Date().toISOString();
 
 /* ---------- Supabase ---------- */
 async function makeSupabase() {
-  const { createClient } = await import("https://esm.sh/@supabase/supabase-js@2");
+  const { createClient } = await import("https://esm.sh/@supabase/supabase-js@2.120.0");
   const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
   const BUCKET = "tire-photos";
   const urlCache = new Map();
@@ -47,7 +47,7 @@ async function makeSupabase() {
     },
     async photoUrl(path) {
       if (urlCache.has(path)) return urlCache.get(path);
-      const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(path, 3600);
+      const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(path, 300);
       if (error) return "";
       urlCache.set(path, data.signedUrl);
       return data.signedUrl;
@@ -105,6 +105,13 @@ async function makeSupabase() {
       const { data } = await sb.from("shop_members").select("shop_id, role, shops(name)").eq("user_id", user.id).maybeSingle();
       me = data ? { shop_id: data.shop_id, role: data.role, shop_name: data.shops?.name || "", email: user.email } : null;
       return me;
+    },
+    async myApproval() { return check(await sb.rpc("my_approval")); },
+    async listPending() { return check(await sb.rpc("list_pending")); },
+    async approveUser(uid) { check(await sb.rpc("approve_user", { uid })); },
+    async tokenInfo(t, action) {
+      const r = await fetch(`${SUPABASE_URL}/functions/v1/approve-user`, { method: "POST", headers: { "Content-Type": "application/json", apikey: SUPABASE_ANON_KEY }, body: JSON.stringify({ t, action }) });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || "Fel"); return j;
     },
     async createShop(name) { check(await sb.rpc("create_shop", { shop_name: name })); },
     async joinShop(code) { check(await sb.rpc("accept_invite", { invite_code: code })); },
@@ -168,6 +175,7 @@ function makeLocal() {
     async startSeason(name, color) { await this.saveSettings({ season_name: name, current_color: color }); const d = load(); d.sets.forEach((s) => { if (s.status === "i_lager") s.swap_status = "ej_bytt"; }); save(d); },
     async getMe() { return { shop_id: "demo", role: localStorage.getItem("dh_role") || "owner", shop_name: "Demoverkstad", email: JSON.parse(localStorage.getItem("dh_user") || "{}").email }; },
     async createShop() {}, async joinShop() {},
+    async myApproval() { return "approved"; }, async listPending() { return []; }, async approveUser() {}, async tokenInfo() { throw new Error("Kräver Supabase"); },
     async listMembers() { const d = load(); return d.members || [{ user_id: "me", email: JSON.parse(localStorage.getItem("dh_user") || "{}").email || "du", role: "owner" }, { user_id: "u2", email: "kollega@exempel.se", role: "staff" }]; },
     async setRole(id, role) { const d = load(); d.members = await this.listMembers(); d.members.find((m) => m.user_id === id).role = role; save(d); },
     async removeMember(id) { const d = load(); d.members = (await this.listMembers()).filter((m) => m.user_id !== id); save(d); },
